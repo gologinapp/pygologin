@@ -40,7 +40,9 @@ from ._version import __version__
 API_URL = 'https://api.gologin.com'
 PROFILES_URL = 'https://gprofiles-new.gologin.com/'
 GET_TIMEZONE_URL = 'https://geo.myip.link'
-FILES_GATEWAY = 'https://storage-worker-test.gologin.com'
+# Fallback only: the actual storage gateway URLs come from the API
+# (storageInfo.storageLink in info-for-run, storageGateway.url in update_after_close)
+FILES_GATEWAY = 'https://files-gateway.gologin.com'
 
 class ProtocolException(Exception):
     def __init__(self, data:dict):
@@ -76,6 +78,8 @@ class GoLogin(object):
         self.extra_headers = options.get('headers', {}) or {}
         self.orbita_major_version = 0
         self.profile_path = ''
+        self.profile = {}
+        self.storage_gateway_upload_url = ''
 
         if (os.environ.get('DISABLE_TELEMETRY') != 'true'):
             def before_send(event, hint):
@@ -283,9 +287,13 @@ class GoLogin(object):
                 self.waitUntilProfileUsing(try_count+1)
 
     def stop(self):
-        for proc in psutil.process_iter(['pid']):
-            if proc.info.get('pid') == self.pid:
-                proc.kill()
+        # pid stays 0 when the browser was not spawned (spawn_browser=False);
+        # killing pid 0 would signal the whole process group
+        if self.pid:
+            try:
+                psutil.Process(self.pid).kill()
+            except psutil.NoSuchProcess:
+                pass
         self.waitUntilProfileUsing()
 
         if self.uploadCookiesToServer:
@@ -320,7 +328,10 @@ class GoLogin(object):
             **self.extra_headers,
         }
 
-        response = make_request('PUT', FILES_GATEWAY + '/upload', headers=headers, data=open(self.profile_zip_path_upload, 'rb'))
+        upload_url = self.getStorageGatewayUploadUrl()
+        logger.debug('commitProfile upload url: %s', upload_url)
+        with open(self.profile_zip_path_upload, 'rb') as f:
+            response = make_request('PUT', upload_url, headers=headers, data=f)
         logger.debug('commitProfile completed: %s', response)
 
 
@@ -427,6 +438,20 @@ class GoLogin(object):
             raise Exception(data.get("error") + ": " + data.get("message"))
         return data
 
+    def getStorageGatewayDownloadUrl(self):
+        storage_link = (self.profile or {}).get('storageInfo', {}).get('storageLink')
+        return storage_link or FILES_GATEWAY + '/download'
+
+    def getStorageGatewayUploadUrl(self):
+        if self.storage_gateway_upload_url:
+            return self.storage_gateway_upload_url
+
+        storage_link = (self.profile or {}).get('storageInfo', {}).get('storageLink')
+        if storage_link and storage_link.endswith('/download'):
+            return storage_link[:-len('/download')] + '/upload'
+
+        return FILES_GATEWAY + '/upload'
+
     def downloadProfileZip(self):
         logger.debug("downloadProfileZip")
         s3path = self.profile.get('s3Path', '')
@@ -439,7 +464,9 @@ class GoLogin(object):
             **self.extra_headers,
         }
 
-        response = make_request('GET', FILES_GATEWAY + '/download', headers=headers)
+        download_url = self.getStorageGatewayDownloadUrl()
+        logger.debug('downloadProfileZip download url: %s', download_url)
+        response = make_request('GET', download_url, headers=headers)
         data = response.content
 
         with open(self.profile_zip_path, 'wb') as f:
@@ -862,6 +889,12 @@ class GoLogin(object):
                 },
                 json_data=body
             )
+            try:
+                gateway_url = response.json().get('storageGateway', {}).get('url')
+                if gateway_url and gateway_url.startswith('http'):
+                    self.storage_gateway_upload_url = gateway_url
+            except Exception as e:
+                logger.debug('could not read storageGateway url from response: %s', e)
             return response
         except Exception as e:
             logger.debug('uploadCookies error: %s', e)

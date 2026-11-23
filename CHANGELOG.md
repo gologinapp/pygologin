@@ -2,6 +2,17 @@
 
 Combined changelog for GoLogin python SDK
 
+## [2026.11.23] 2026-11-23
+
+### New
+
+* Storage gateway URLs for profile download and upload are now taken from the API (`storageInfo.storageLink` and `storageGateway.url`) instead of being hardcoded; the default fallback is now `https://files-gateway.gologin.com`
+
+### Fixes
+
+* `stop()` no longer crashes when the profile was started with `spawn_browser=False`
+* Profile upload archive is now closed after upload
+
 ## [2026.06.24] 2026-06-24
 
 ### New
